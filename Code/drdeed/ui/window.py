@@ -18,6 +18,18 @@ from ..geometry.calculator import StandardTraverseCalculator
 from ..geometry.validation import SurveyClosureValidator
 from ..infrastructure.cad.export import CadExportService
 from ..infrastructure.llm.ollama_client import OllamaChatClient
+from ..infrastructure.ocr import (
+    AdaptiveOcrRetryPolicy,
+    CloudOcrAdapter,
+    DefaultDocumentIngestionService,
+    ImageDeskewPreProcessor,
+    OcrExtractionService,
+    PdfTextExtractor,
+    SurveyLexiconQualityEvaluator,
+    TesseractOcrAdapter,
+    TextExtractorRegistry,
+    WordDocumentExtractor,
+)
 
 
 class SurveyProcessingWindow: #general UI
@@ -37,46 +49,62 @@ class SurveyProcessingWindow: #general UI
         container = ttk.Frame(root, padding=12) #styling
         container.pack(fill=tk.BOTH, expand=True)
         container.columnconfigure(1, weight=1)
-        container.rowconfigure(1, weight=1)
-        container.rowconfigure(6, weight=1)
+        container.rowconfigure(2, weight=1)
+        container.rowconfigure(7, weight=1)
 
+        ttk.Label(container, text="Source document (optional):").grid(
+            row=0,
+            column=0,
+            sticky=tk.W,
+        )
+        self._document_path = tk.StringVar()
+        ttk.Entry(container, textvariable=self._document_path).grid(
+            row=0,
+            column=1,
+            sticky=tk.EW,
+        )
+        ttk.Button(container, text="Browse...", command=self._choose_document).grid(
+            row=0,
+            column=2,
+            padx=(8, 0),
+        )
         ttk.Label(
             container,
-            text="Paste legal-description text (OCR is not included).", #textbox label
-        ).grid(row=0, column=0, columnspan=3, sticky=tk.W)
+            text="Or paste legal-description text:",
+        ).grid(row=1, column=0, columnspan=3, sticky=tk.W)
         self._source_text = tk.Text(container, height=12, wrap=tk.WORD) #textbox
         self._source_text.grid( #textbox styling
-            row=1,
+            row=2,
             column=0,
             columnspan=3,
             sticky=tk.NSEW,
             pady=(4, 12),
         )
 
-        self._easting = self._add_entry(container, 2, "POB easting:", "0") #inputs for starting coords and min precisions
-        self._northing = self._add_entry(container, 3, "POB northing:", "0")
+        self._easting = self._add_entry(container, 3, "POB easting:", "0") #inputs for starting coords and min precisions
+        self._northing = self._add_entry(container, 4, "POB northing:", "0")
         self._threshold = self._add_entry(
             container,
-            4,
+            5,
             "Minimum precision denominator:",
             "5000",
         )
 
         ttk.Label(container, text="DXF output:").grid( #label for output path
-            row=5,
+            row=6,
             column=0,
             sticky=tk.W,
             pady=(4, 0),
         )
         self._output_path = tk.StringVar(value=str(Path.cwd() / "traverse.dxf")) #texbox
         ttk.Entry(container, textvariable=self._output_path).grid(
-            row=5,
+            row=6,
             column=1,
             sticky=tk.EW,
             pady=(4, 0),
         )
         ttk.Button(container, text="Browse...", command=self._choose_output).grid( #look for file path
-            row=5,
+            row=6,
             column=2,
             padx=(8, 0),
             pady=(4, 0),
@@ -88,7 +116,7 @@ class SurveyProcessingWindow: #general UI
             command=self._start_processing,
         )
         self._run_button.grid(
-            row=6,
+            row=7,
             column=0,
             columnspan=3,
             sticky=tk.W,
@@ -97,7 +125,7 @@ class SurveyProcessingWindow: #general UI
 
         self._status = tk.StringVar(value="Ready. Local Ollama must be running.") #status message
         ttk.Label(container, textvariable=self._status, wraplength=850).grid(
-            row=7,
+            row=8,
             column=0,
             columnspan=3,
             sticky=tk.W,
@@ -105,12 +133,12 @@ class SurveyProcessingWindow: #general UI
         )
         self._results_text = tk.Text(container, height=12, wrap=tk.WORD, state=tk.DISABLED) #results (text)
         self._results_text.grid(
-            row=8,
+            row=9,
             column=0,
             columnspan=3,
             sticky=tk.NSEW,
         )
-        container.rowconfigure(8, weight=1)
+        container.rowconfigure(9, weight=1)
 
     @staticmethod
     def _add_entry(
@@ -135,11 +163,29 @@ class SurveyProcessingWindow: #general UI
         if chosen:
             self._output_path.set(chosen)
 
+    def _choose_document(self) -> None:
+        chosen = filedialog.askopenfilename(
+            title="Choose a survey document",
+            filetypes=[
+                ("Supported documents", "*.pdf *.png *.jpg *.jpeg *.tif *.tiff *.docx *.doc"),
+                ("PDF", "*.pdf"),
+                ("Images", "*.png *.jpg *.jpeg *.tif *.tiff"),
+                ("Word", "*.docx *.doc"),
+            ],
+        )
+        if chosen:
+            self._document_path.set(chosen)
+            self._source_text.delete("1.0", tk.END)
+
     def _start_processing(self) -> None: #send stuff to the orchestrator
         raw_text = self._source_text.get("1.0", tk.END).strip()
+        document_path = self._document_path.get().strip()
         output_path = self._output_path.get().strip()
-        if not raw_text:
-            messagebox.showerror("Missing legal text", "Paste legal-description text first.")
+        if not raw_text and not document_path:
+            messagebox.showerror(
+                "Missing source",
+                "Choose a document or paste legal-description text first.",
+            )
             return
         if not output_path:
             messagebox.showerror("Missing output path", "Choose a DXF output path.")
@@ -157,10 +203,12 @@ class SurveyProcessingWindow: #general UI
             return
 
         self._run_button.configure(state=tk.DISABLED)
-        self._status.set("Sending legal text to local Qwen3 through Ollama...")
+        self._status.set(
+            "Extracting the source and sending text to local Qwen3 through Ollama..."
+        )
         worker = threading.Thread(
             target=self._process_in_background,
-            args=(raw_text, pob, threshold, config),
+            args=(raw_text, document_path, pob, threshold, config),
             daemon=True,
         )
         worker.start()
@@ -169,17 +217,26 @@ class SurveyProcessingWindow: #general UI
     def _process_in_background( 
         self,
         raw_text: str,
+        document_path: str,
         pob: Point2D,
         threshold: float,
         config: CadExportConfig,
     ) -> None:
         try:
-            result = self._application_service.process_survey_text(
-                raw_text,
-                pob,
-                threshold,
-                config,
-            )
+            if document_path:
+                result = self._application_service.process_survey_document_path(
+                    document_path,
+                    pob,
+                    threshold,
+                    config,
+                )
+            else:
+                result = self._application_service.process_survey_text(
+                    raw_text,
+                    pob,
+                    threshold,
+                    config,
+                )
         except Exception as error:
             self._results.put(error)
         else:
@@ -248,11 +305,27 @@ def create_application_service(
     prompter = SystemSurveyPrompter()
     parser = LlmSurveyParser(OllamaChatClient(model_name), prompter)
     recovery = ParsingRecoveryService(parser, prompter)
+
+    ingestion = DefaultDocumentIngestionService()
+    registry = TextExtractorRegistry()
+    registry.register_extractor(WordDocumentExtractor())
+    registry.register_extractor(PdfTextExtractor())
+    registry.register_extractor(TesseractOcrAdapter())
+    registry.register_extractor(CloudOcrAdapter())
+    extraction = OcrExtractionService(
+        registry=registry,
+        pre_processor=ImageDeskewPreProcessor(),
+        quality_evaluator=SurveyLexiconQualityEvaluator(),
+        retry_policy=AdaptiveOcrRetryPolicy(),
+    )
+
     return SurveyProcessingApplicationService(
         parsing_service=SurveyParsingService(parser, recovery),
         calculator=StandardTraverseCalculator(),
         validation_service=SurveyClosureValidator(),
         export_service=CadExportService(),
+        ingestion_service=ingestion,
+        extraction_service=extraction,
     )
 
 

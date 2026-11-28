@@ -4,6 +4,8 @@ import math
 
 from ..contracts.interfaces import (
     ICadExportService,
+    IDocumentIngestionService,
+    IOcrExtractionService,
     ITraverseCalculator,
     ITraverseValidationService,
     ISurveyParsingService,
@@ -11,6 +13,7 @@ from ..contracts.interfaces import (
 from ..domain.models import (
     CadExportConfig,
     ClosureReport,
+    Document,
     Point2D,
     SurveyProcessingResult,
     TraverseModel,
@@ -26,12 +29,53 @@ class SurveyProcessingApplicationService: #orchestrate the process
         validation_service: ITraverseValidationService,
         export_service: ICadExportService,
         feedback_service: SurveyFeedbackService | None = None,
+        ingestion_service: IDocumentIngestionService | None = None,
+        extraction_service: IOcrExtractionService | None = None,
     ) -> None:
         self._parsing_service = parsing_service
         self._calculator = calculator
         self._validation_service = validation_service
         self._export_service = export_service
         self._feedback_service = feedback_service or SurveyFeedbackService()
+        self._ingestion_service = ingestion_service
+        self._extraction_service = extraction_service
+
+    def process_survey_document(
+        self,
+        doc: Document,
+        pob: Point2D,
+        min_precision_threshold: float,
+        export_config: CadExportConfig,
+    ) -> SurveyProcessingResult:
+        if self._extraction_service is None:
+            raise ValueError("An OCR extraction service is not configured.")
+        ocr_result = self._extraction_service.extract(doc)
+        return self.process_survey_text(
+            ocr_result.extracted_text,
+            pob,
+            min_precision_threshold,
+            export_config,
+        )
+
+    def process_survey_document_path(
+        self,
+        file_path: str,
+        pob: Point2D,
+        min_precision_threshold: float,
+        export_config: CadExportConfig,
+    ) -> SurveyProcessingResult:
+        if self._ingestion_service is None:
+            raise ValueError("A document ingestion service is not configured.")
+        doc = self._ingestion_service.ingest(file_path)
+        if self._extraction_service is None:
+            raise ValueError("An OCR extraction service is not configured.")
+        ocr_result = self._extraction_service.extract(doc)
+        return self.process_survey_text(
+            ocr_result.extracted_text,
+            pob,
+            min_precision_threshold,
+            export_config,
+        )
 
     def process_survey_text( #the workflow
         self,

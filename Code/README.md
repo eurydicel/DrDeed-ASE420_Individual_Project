@@ -1,6 +1,6 @@
 # Python implementation
 
-This implementation provides an initial plain-text-to-DXF workflow:
+This implementation provides a document-or-text-to-DXF workflow:
 
 1. Qwen3 parses pasted legal-description text into structured calls through a
    local Ollama server.
@@ -8,6 +8,7 @@ This implementation provides an initial plain-text-to-DXF workflow:
 3. If the requested closure threshold is missed, it asks the model for one
    source-grounded correction and checks again.
 4. A DXF is exported only when the closure threshold is met.
+5. PDF, DOC/DOCX, and image documents can be converted to text before parsing.
 
 This is a development prototype, not a survey certification or recordability
 check. Confirm tolerance and interpretation rules with the project’s
@@ -30,18 +31,25 @@ UI:
 ```
 
 Ollama must be running locally and the `qwen3:8b` model must be available.
-This local setup does not require a hosted API key. The UI accepts plain text,
-starting easting/northing coordinates, a minimum precision denominator, and an
-output DXF path. Model calls run in a background thread so the interface remains
-responsive while Ollama works.
+This local setup does not require a hosted API key. The UI accepts a PDF,
+DOC/DOCX, PNG, JPEG, or TIFF document, or pasted plain text, plus starting
+easting/northing coordinates, a minimum precision denominator, and an output DXF
+path. Model calls run in a background thread so the interface remains responsive
+while Ollama works.
+
+For image OCR or scanned PDF OCR, install the Tesseract executable and ensure
+`tesseract` is available on `PATH`. Scanned PDF support also requires the
+`PyMuPDF` package in `requirements.txt`. A custom cloud OCR endpoint is optional:
+set `DRDEED_OCR_ENDPOINT` and optionally `DRDEED_OCR_API_KEY`. The endpoint
+receives JSON containing `file_name`, `file_type`, and base64 `content_base64`,
+and should return JSON with `text`, `confidence`, and `page_count`.
 
 ## Architecture
 
 - `drdeed/domain/models.py` contains domain models, including legal quadrant DMS
   bearings and curve-call fields.
 - `drdeed/contracts/interfaces.py` defines Python `Protocol` service contracts
-  matching the UML interfaces. OCR-related contracts exist, but OCR is not
-  implemented in this text-only workflow.
+  matching the UML interfaces, including document ingestion and OCR contracts.
 - `drdeed/application/parsing.py` contains a source-grounded parser for complete
   word-quadrant DMS line calls, plus the Qwen3 parser, prompt builder, and
   one-retry feedback path. The conventional parser is preferred when every
@@ -49,6 +57,9 @@ responsive while Ollama works.
   curve, or ambiguous text is sent to Qwen3 instead.
 - `drdeed/infrastructure/llm/ollama_client.py` calls Ollama's local chat
   endpoint using a JSON schema for structured output.
+- `drdeed/infrastructure/ocr.py` implements document ingestion, PDF and Word
+  text extraction, Tesseract OCR, image deskewing, OCR quality evaluation,
+  adaptive retry, and an optional cloud OCR endpoint.
 - `drdeed/application/service.py` orchestrates parsing, coordinate calculation,
   closure validation, optional correction, and DXF export.
 - `drdeed/geometry/calculator.py` calculates straight-line call coordinates;
