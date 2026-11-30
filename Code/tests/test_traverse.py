@@ -10,12 +10,21 @@ from drdeed import (
     CadExportConfig,
     CadExportService,
     Distance,
+    EzdxfCadDrawer,
     ParsedCall,
     Point2D,
+    StandardCadLayerManager,
     StandardTraverseCalculator,
     SurveyClosureValidator,
+    SurveyAnnotationRenderer,
     TraverseModel,
 )
+
+
+def create_cad_export_service() -> CadExportService:
+    layer_manager = StandardCadLayerManager()
+    annotation_renderer = SurveyAnnotationRenderer(layer_manager)
+    return CadExportService(EzdxfCadDrawer(layer_manager, annotation_renderer))
 
 
 def square_traverse() -> TraverseModel:
@@ -77,7 +86,7 @@ class TraverseGeometryTests(unittest.TestCase):
         self.assertAlmostEqual(points[-1].northing, 10000)
 
     def test_reports_acceptable_closure_for_square(self) -> None:
-        report = SurveyClosureValidator().evaluate_closure(
+        report = SurveyClosureValidator(StandardTraverseCalculator()).evaluate_closure(
             square_traverse(),
             Point2D(0, 0),
             min_precision_threshold=5000,
@@ -96,7 +105,7 @@ class TraverseGeometryTests(unittest.TestCase):
             )
         )
 
-        report = SurveyClosureValidator().evaluate_closure(
+        report = SurveyClosureValidator(StandardTraverseCalculator()).evaluate_closure(
             open_traverse,
             Point2D(0, 0),
             min_precision_threshold=5000,
@@ -116,7 +125,7 @@ class CadExportTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as temporary_directory:
             output_path = Path(temporary_directory) / "nested" / "traverse.dxf"
-            result = CadExportService().generate_dxf_file(
+            result = create_cad_export_service().generate_dxf_file(
                 points,
                 traverse,
                 CadExportConfig(output_path),

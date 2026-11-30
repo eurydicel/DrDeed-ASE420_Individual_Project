@@ -61,12 +61,24 @@ class ISurveyParser(Protocol):
     def parse(self, raw_text: str) -> TraverseModel: ...
 
 
+class PromptableSurveyParser(ISurveyParser, Protocol):
+    def parse_prompt(self, prompt: str, source_text: str) -> TraverseModel: ...
+
+
 class IParsingRecoveryService(Protocol):
     def retry_with_feedback(
         self,
         raw_text: str,
         feedback: ParsingCorrectionFeedback,
     ) -> TraverseModel: ...
+
+
+class ISurveyFeedbackService(Protocol):
+    def generate_feedback(
+        self,
+        traverse: TraverseModel,
+        report: ClosureReport,
+    ) -> ParsingCorrectionFeedback: ...
 
 
 class ISurveyParsingService(Protocol):
@@ -80,6 +92,8 @@ class ISurveyParsingService(Protocol):
 
 
 class ITraverseCalculator(Protocol):
+    """Calculates one endpoint per call, preserving the point for skipped calls."""
+
     def compute_coordinates(
         self,
         traverse: TraverseModel,
@@ -88,6 +102,8 @@ class ITraverseCalculator(Protocol):
 
 
 class ITraverseValidationService(Protocol):
+    """Evaluates only complete traverses; skipped calls make closure undefined."""
+
     def evaluate_closure(
         self,
         traverse: TraverseModel,
@@ -118,6 +134,8 @@ class ICadAnnotationRenderer(Protocol):
 
 
 class ICadDrawer(Protocol):
+    """Draws valid curves as bulged polyline segments and separates skipped calls."""
+
     def draw_traverse(
         self,
         document: Drawing,

@@ -4,14 +4,11 @@ import math
 
 from ..contracts.interfaces import ITraverseCalculator, ITraverseValidationService
 from ..domain.models import Bearing, ClosureReport, Point2D, TraverseModel
-from .calculator import StandardTraverseCalculator
 
 
 class SurveyClosureValidator(ITraverseValidationService): #handle closure creation
-    def __init__(self, calculator: ITraverseCalculator | None = None) -> None:
-        self._calculator = (
-            calculator if calculator is not None else StandardTraverseCalculator()
-        )
+    def __init__(self, calculator: ITraverseCalculator) -> None:
+        self._calculator = calculator
 
     def evaluate_closure( #populates a closure report
         self,
@@ -22,13 +19,25 @@ class SurveyClosureValidator(ITraverseValidationService): #handle closure creati
         """Evaluate closure against a minimum precision denominator (for example, 5000 for 1:5000)."""
         if not math.isfinite(min_precision_threshold) or min_precision_threshold <= 0:
             raise ValueError("Minimum precision threshold must be finite and positive.")
+        skipped_indices = [
+            call.sequence_index for call in traverse.calls if call.is_skipped()
+        ]
+        if skipped_indices:
+            formatted_indices = ", ".join(map(str, skipped_indices))
+            raise ValueError(
+                "Cannot evaluate closure while calls are skipped: "
+                f"{formatted_indices}."
+            )
 
         points = self._calculator.compute_coordinates(traverse, pob)
         endpoint = points[-1]
         delta_easting = endpoint.easting - pob.easting
         delta_northing = endpoint.northing - pob.northing
         closure_error = math.hypot(delta_easting, delta_northing)
-        perimeter = math.fsum(call.distance.value for call in traverse.calls)
+        perimeter = math.fsum(
+            call.arc_length.value if call.is_curve() else call.distance.value
+            for call in traverse.calls
+        )
         precision_ratio = math.inf if closure_error == 0.0 else perimeter / closure_error
 
         closure_bearing = None

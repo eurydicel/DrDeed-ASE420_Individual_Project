@@ -1,4 +1,4 @@
-"""Coordinate calculation for straight-line survey traverses."""
+"""Coordinate calculation for line and circular-curve survey traverses."""
 
 import math
 
@@ -7,7 +7,7 @@ from ..domain.models import Point2D, TraverseModel
 
 
 class CurveCalculationNotSupportedError(NotImplementedError):
-    """Raised when curve calls reach the straight-line coordinate calculator."""
+    """Compatibility exception; incomplete curve calls are skipped."""
 
 
 class StandardTraverseCalculator(ITraverseCalculator):
@@ -21,20 +21,23 @@ class StandardTraverseCalculator(ITraverseCalculator):
         current = pob
 
         for call in traverse.calls: #loop through each line
+            if call.is_skipped():
+                points.append(current)
+                continue
             if call.is_curve():
-                raise CurveCalculationNotSupportedError(
-                    f"Curve call {call.sequence_index} is parsed but curve "
-                    "coordinate calculations are not implemented."
-                )
-            if call.bearing is None or call.distance is None:
+                bearing = call.chord_bearing
+                distance = call.chord_distance
+            else:
+                bearing = call.bearing
+                distance = call.distance
+            if bearing is None or distance is None:
                 raise ValueError(
-                    f"Line call {call.sequence_index} is missing bearing or distance."
+                    f"Call {call.sequence_index} has no skip reason but is incomplete."
                 )
-            azimuth_radians = math.radians(call.bearing.azimuth_degrees) #convert to radians
-            distance = call.distance.value 
+            azimuth_radians = math.radians(bearing.azimuth_degrees) #convert to radians
             current = Point2D( #use the fun triangle math to figure out where the next point is
-                easting=current.easting + distance * math.sin(azimuth_radians),
-                northing=current.northing + distance * math.cos(azimuth_radians),
+                easting=current.easting + distance.value * math.sin(azimuth_radians),
+                northing=current.northing + distance.value * math.cos(azimuth_radians),
             )
             points.append(current)
 

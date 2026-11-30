@@ -18,6 +18,7 @@ from drdeed import (
     ParsedCall,
     PdfTextExtractor,
     Point2D,
+    SurveyFeedbackService,
     SurveyLexiconQualityEvaluator,
     TextExtractorRegistry,
     TraverseModel,
@@ -141,8 +142,9 @@ class OcrWorkflowTests(unittest.TestCase):
         service = SurveyProcessingApplicationService(
             FakeParser(),
             StandardTraverseCalculator(),
-            SurveyClosureValidator(),
+            SurveyClosureValidator(StandardTraverseCalculator()),
             NotUsedExporter(),
+            SurveyFeedbackService(),
             extraction_service=FakeExtraction(),
         )
         document = Document("survey.pdf", FileTypeEnum.PDF, b"%PDF")

@@ -5,13 +5,14 @@ from decimal import Decimal, InvalidOperation
 import json
 import math
 import re
-from typing import Protocol
 
 from ..contracts.interfaces import (
     IChatModelClient,
     IParsingRecoveryService,
+    ISurveyFeedbackService,
     ISurveyParser,
     ISurveyParsingService,
+    PromptableSurveyParser,
 )
 from ..domain.models import (
     Bearing,
@@ -92,10 +93,6 @@ _FEET_DISTANCE_PATTERN = re.compile( #common pattern for feet to be in
     r"\b(?P<distance>\d[\d,]*(?:\.\d+)?)\s*(?:feet|foot|ft)\b",
     re.IGNORECASE,
 )
-
-
-class PromptableSurveyParser(ISurveyParser, Protocol):
-    def parse_prompt(self, prompt: str, source_text: str) -> TraverseModel: ...
 
 
 class SystemSurveyPrompter:
@@ -212,7 +209,7 @@ class SurveyParsingService(ISurveyParsingService): #put another layer over the p
         return self._recovery_service.retry_with_feedback(raw_text, feedback)
 
 
-class SurveyFeedbackService: #package closures and give the feedback for Qwen
+class SurveyFeedbackService(ISurveyFeedbackService): #package closures and give the feedback for Qwen
     def generate_feedback(
         self,
         traverse: TraverseModel,
@@ -235,14 +232,34 @@ class SurveyFeedbackService: #package closures and give the feedback for Qwen
 def _traverse_from_payload(payload: object, source_text: str) -> TraverseModel:#return the data for the geometry interpretation
     if not isinstance(payload, Mapping):
         raise ValueError("Qwen3 response must be a JSON object.")
-    calls_payload = payload.get("calls")
-    if not isinstance(calls_payload, list) or not calls_payload:
-        raise ValueError("Qwen3 response must contain a non-empty calls list.")
+    calls_payload = payload.get("calls", [])
+    if not isinstance(calls_payload, list):
+        raise ValueError("Qwen3 response must contain a calls list.")
 
     parsed_calls: list[ParsedCall] = []
+    if not calls_payload:
+        parsed_calls.append(
+            ParsedCall(
+                sequence_index=1,
+                bearing=None,
+                distance=None,
+                raw_text=source_text,
+                skip_reason="No survey calls were recognized in the source text.",
+            )
+        )
+
     for index, item in enumerate(calls_payload, start=1):#go through each call and add it to the list within the parsedcall format
         if not isinstance(item, Mapping):
-            raise ValueError(f"Call {index} must be a JSON object.")
+            parsed_calls.append(
+                ParsedCall(
+                    sequence_index=index,
+                    bearing=None,
+                    distance=None,
+                    raw_text=f"Unparsed call {index}",
+                    skip_reason="Call data was not a JSON object.",
+                )
+            )
+            continue
         try:
             call_type = CallTypeEnum(item["call_type"])
             raw_call_text = _required_string(item, "raw_text")
@@ -273,7 +290,20 @@ def _traverse_from_payload(payload: object, source_text: str) -> TraverseModel:#
                 )
             )
         except (KeyError, TypeError, ValueError) as error:
-            raise ValueError(f"Invalid parsed call {index}: {error}") from error
+            raw_call_text = item.get("raw_text")
+            parsed_calls.append(
+                ParsedCall(
+                    sequence_index=index,
+                    bearing=None,
+                    distance=None,
+                    raw_text=(
+                        raw_call_text
+                        if isinstance(raw_call_text, str)
+                        else f"Unparsed call {index}"
+                    ),
+                    skip_reason=f"Could not parse call: {error}",
+                )
+            )
 
     pob_description = payload.get("point_of_beginning_desc", "") #get the POB desc to finish out the model
     if not isinstance(pob_description, str):

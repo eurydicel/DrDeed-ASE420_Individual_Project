@@ -11,8 +11,9 @@ The initial Python implementation is in the [Code](./Code) folder. It accepts
 plain legal-description text or supported documents for local Qwen3 parsing
 through Ollama, checks straight-line traverse closure, and exports DXF files
 with ezdxf. OCR is implemented through PDF text extraction, DOC/DOCX extraction,
-Tesseract image/PDF OCR, and an optional cloud endpoint. Curve geometry is not
-implemented yet. See [Code/README.md](./Code/README.md) for
-setup, architecture, and limitations.
+Tesseract image/PDF OCR, and an optional cloud endpoint. Complete circular
+curve calls are included in geometry and DXF export; incomplete calls are
+marked for review. See [Code/README.md](./Code/README.md) for setup,
+architecture, and limitations.
 
 https://nku.instructure.com/courses/91834/pages/individual-project-page-of-eurydice-lunnemann

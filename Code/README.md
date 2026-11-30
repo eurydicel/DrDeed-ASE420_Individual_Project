@@ -7,7 +7,8 @@ This implementation provides a document-or-text-to-DXF workflow:
 2. The application service converts calls to coordinates and evaluates closure.
 3. If the requested closure threshold is missed, it asks the model for one
    source-grounded correction and checks again.
-4. A DXF is exported only when the closure threshold is met.
+4. A complete DXF is exported when the closure threshold is met. If calls are
+   skipped, a partial DXF is exported with those calls marked for review.
 5. PDF, DOC/DOCX, and image documents can be converted to text before parsing.
 
 This is a development prototype, not a survey certification or recordability
@@ -35,7 +36,8 @@ This local setup does not require a hosted API key. The UI accepts a PDF,
 DOC/DOCX, PNG, JPEG, or TIFF document, or pasted plain text, plus starting
 easting/northing coordinates, a minimum precision denominator, and an output DXF
 path. Model calls run in a background thread so the interface remains responsive
-while Ollama works.
+while Ollama works. The document tab accepts drag-and-drop for supported files;
+image files display a thumbnail preview before processing.
 
 For image OCR or scanned PDF OCR, install the Tesseract executable and ensure
 `tesseract` is available on `PATH`. Scanned PDF support also requires the
@@ -49,7 +51,7 @@ and should return JSON with `text`, `confidence`, and `page_count`.
 - `drdeed/domain/models.py` contains domain models, including legal quadrant DMS
   bearings and curve-call fields.
 - `drdeed/contracts/interfaces.py` defines Python `Protocol` service contracts
-  matching the UML interfaces, including document ingestion and OCR contracts.
+  for parsing, feedback, geometry, CAD, document ingestion, and OCR boundaries.
 - `drdeed/application/parsing.py` contains a source-grounded parser for complete
   word-quadrant DMS line calls, plus the Qwen3 parser, prompt builder, and
   one-retry feedback path. The conventional parser is preferred when every
@@ -62,19 +64,24 @@ and should return JSON with `text`, `confidence`, and `page_count`.
   adaptive retry, and an optional cloud OCR endpoint.
 - `drdeed/application/service.py` orchestrates parsing, coordinate calculation,
   closure validation, optional correction, and DXF export.
-- `drdeed/geometry/calculator.py` calculates straight-line call coordinates;
+- `drdeed/geometry/calculator.py` calculates line and curve endpoints;
   `drdeed/geometry/validation.py` computes closure error and precision ratio.
 - `drdeed/infrastructure/cad/export.py` delegates DXF work through a CAD export
   service, drawer, layer manager, and annotation renderer.
-- `drdeed/ui/window.py` provides a Tkinter desktop interface; `run_app.py`
-  launches it.
+- `drdeed/bootstrap.py` is the composition root that wires concrete
+  infrastructure services to application contracts.
+- `drdeed/ui/window.py` provides a themed ttkbootstrap desktop interface and
+  depends on the injected application service; `run_app.py` builds the service
+  and launches the UI.
 
 The validation interface accepts a point of beginning because closure
 calculation requires coordinates; the UML signature omits that parameter.
-Curve call metadata can be parsed and retained, but curve coordinate and DXF
-arc geometry are deliberately not approximated or exported yet. The model and
-CAD delegation boundaries provide extension points for implementing and
-testing curve math later.
+Curves with radius, arc length, chord bearing, chord distance, and direction
+are included in coordinate and closure calculations and exported as bulged DXF
+polyline segments. Curves with incomplete or inconsistent values, and calls
+with other missing or invalid required data, are marked as skipped. Closure is
+reported as unavailable for a partial traverse; geometry after a skipped call
+may be offset because the missing course cannot be positioned.
 
 ## Conventions and limitations
 

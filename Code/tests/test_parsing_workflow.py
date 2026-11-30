@@ -1,6 +1,8 @@
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from io import BytesIO
+import math
 from pathlib import Path
 import tempfile
 import unittest
@@ -13,20 +15,29 @@ from drdeed import (
     CadExportConfig,
     CadExportService,
     CallTypeEnum,
-    CurveCalculationNotSupportedError,
-    CurveCadExportNotSupportedError,
+    CurveDirection,
     Distance,
+    EzdxfCadDrawer,
     LlmSurveyParser,
     ParsedCall,
     ParsingCorrectionFeedback,
     Point2D,
     StandardTraverseCalculator,
+    StandardCadLayerManager,
     SurveyClosureValidator,
+    SurveyAnnotationRenderer,
+    SurveyFeedbackService,
     SurveyProcessingApplicationService,
     TraverseModel,
 )
 from drdeed.application.parsing import TRAVERSE_JSON_SCHEMA
 from drdeed.infrastructure.llm.ollama_client import OllamaChatClient
+
+
+def create_cad_export_service() -> CadExportService:
+    layer_manager = StandardCadLayerManager()
+    annotation_renderer = SurveyAnnotationRenderer(layer_manager)
+    return CadExportService(EzdxfCadDrawer(layer_manager, annotation_renderer))
 
 
 def square_traverse() -> TraverseModel:
@@ -287,7 +298,7 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(traverse.calls[0].distance, Distance(100))
         self.assertEqual(traverse.source_text, "Beginning at the iron pin...")
 
-    def test_parser_preserves_curve_data_without_claiming_curve_support(self) -> None:
+    def test_parser_preserves_incomplete_curve_data_for_skipping(self) -> None:
         client = FakeChatClient(
             json.dumps(
                 {
@@ -314,17 +325,17 @@ class ParsingTests(unittest.TestCase):
         self.assertTrue(traverse.calls[0].is_curve())
         self.assertEqual(traverse.calls[0].call_type, CallTypeEnum.CURVE)
         self.assertEqual(traverse.calls[0].radius, Distance(200))
-        with self.assertRaises(CurveCalculationNotSupportedError):
-            StandardTraverseCalculator().compute_coordinates(
-                traverse,
-                Point2D(0, 0),
-            )
+        points = StandardTraverseCalculator().compute_coordinates(
+            traverse,
+            Point2D(0, 0),
+        )
+        self.assertEqual(points, [Point2D(0, 0), Point2D(0, 0)])
 
     def test_parser_rejects_malformed_model_output(self) -> None:
         with self.assertRaisesRegex(ValueError, "invalid traverse JSON"):
             LlmSurveyParser(FakeChatClient("{not-json")).parse("source text")
 
-    def test_parser_rejects_incomplete_structured_bearing(self) -> None:
+    def test_parser_skips_incomplete_structured_bearing(self) -> None:
         response = json.dumps(
             {
                 "point_of_beginning_desc": "",
@@ -350,8 +361,22 @@ class ParsingTests(unittest.TestCase):
             }
         )
 
-        with self.assertRaisesRegex(ValueError, "east_west must be East or West"):
-            LlmSurveyParser(FakeChatClient(response)).parse("source text")
+        traverse = LlmSurveyParser(FakeChatClient(response)).parse("source text")
+
+        self.assertEqual(len(traverse.calls), 1)
+        self.assertTrue(traverse.calls[0].is_skipped())
+        self.assertIn("east_west must be East or West", traverse.calls[0].get_skip_reason())
+
+    def test_parser_marks_empty_call_list_as_skipped(self) -> None:
+        response = json.dumps(
+            {"point_of_beginning_desc": "Beginning at the iron pin.", "calls": []}
+        )
+
+        traverse = LlmSurveyParser(FakeChatClient(response)).parse("source text")
+
+        self.assertEqual(len(traverse.calls), 1)
+        self.assertTrue(traverse.calls[0].is_skipped())
+        self.assertIn("No survey calls", traverse.calls[0].get_skip_reason())
 
 
 class ApplicationWorkflowTests(unittest.TestCase):
@@ -361,8 +386,9 @@ class ApplicationWorkflowTests(unittest.TestCase):
         service = SurveyProcessingApplicationService(
             parser,
             StandardTraverseCalculator(),
-            SurveyClosureValidator(),
+            SurveyClosureValidator(StandardTraverseCalculator()),
             exporter,
+            SurveyFeedbackService(),
         )
 
         result = service.process_survey_text(
@@ -372,6 +398,7 @@ class ApplicationWorkflowTests(unittest.TestCase):
             CadExportConfig(Path("unused.dxf")),
         )
 
+        self.assertIsNotNone(result.closure_report)
         self.assertTrue(result.closure_report.is_acceptable())
         self.assertEqual(result.output_file_path, "unused.dxf")
         self.assertTrue(exporter.exported)
@@ -399,8 +426,9 @@ class ApplicationWorkflowTests(unittest.TestCase):
         service = SurveyProcessingApplicationService(
             parser,
             StandardTraverseCalculator(),
-            SurveyClosureValidator(),
+            SurveyClosureValidator(StandardTraverseCalculator()),
             exporter,
+            SurveyFeedbackService(),
         )
 
         result = service.process_survey_text(
@@ -410,6 +438,7 @@ class ApplicationWorkflowTests(unittest.TestCase):
             CadExportConfig(Path("unused.dxf")),
         )
 
+        self.assertIsNotNone(result.closure_report)
         self.assertFalse(result.closure_report.is_acceptable())
         self.assertEqual(result.correction_attempts, 1)
         self.assertIsNotNone(parser.retry_feedback)
@@ -432,8 +461,9 @@ class ApplicationWorkflowTests(unittest.TestCase):
         service = SurveyProcessingApplicationService(
             parser,
             StandardTraverseCalculator(),
-            SurveyClosureValidator(),
+            SurveyClosureValidator(StandardTraverseCalculator()),
             exporter,
+            SurveyFeedbackService(),
         )
 
         result = service.process_survey_text(
@@ -443,13 +473,14 @@ class ApplicationWorkflowTests(unittest.TestCase):
             CadExportConfig(Path("unused.dxf")),
         )
 
+        self.assertIsNotNone(result.closure_report)
         self.assertTrue(result.closure_report.is_acceptable())
         self.assertEqual(result.correction_attempts, 1)
         self.assertIs(result.traverse, corrected_traverse)
         self.assertIs(exporter.traverse, corrected_traverse)
         self.assertTrue(exporter.exported)
 
-    def test_dxf_drawer_refuses_curve_calls_instead_of_drawing_chords(self) -> None:
+    def test_dxf_drawer_marks_curve_calls_as_skipped(self) -> None:
         curve = TraverseModel(
             calls=(
                 ParsedCall(
@@ -464,13 +495,199 @@ class ApplicationWorkflowTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as temporary_directory:
             output_path = Path(temporary_directory) / "curve.dxf"
-            with self.assertRaises(CurveCadExportNotSupportedError):
-                CadExportService().generate_dxf_file(
-                    [Point2D(0, 0), Point2D(10, 10)],
-                    curve,
-                    CadExportConfig(output_path),
+            result = create_cad_export_service().generate_dxf_file(
+                [Point2D(0, 0), Point2D(0, 0)],
+                curve,
+                CadExportConfig(output_path),
+            )
+            document = ezdxf.readfile(result)
+            skipped_notes = list(document.modelspace().query("TEXT"))
+
+            self.assertTrue(output_path.exists())
+            self.assertEqual(len(list(document.modelspace().query("LWPOLYLINE"))), 0)
+            self.assertTrue(
+                skipped_notes[0].dxf.text.startswith(
+                    "SKIPPED CALL 1: curve is missing"
                 )
-            self.assertFalse(output_path.exists())
+            )
+
+    def test_complete_curve_calculates_arc_and_exports_dxf_bulge(self) -> None:
+        radius = 100.0
+        sweep = math.pi / 2
+        curve = ParsedCall(
+            sequence_index=1,
+            bearing=None,
+            distance=None,
+            raw_text="counterclockwise quarter-circle curve",
+            call_type=CallTypeEnum.CURVE,
+            radius=Distance(radius),
+            arc_length=Distance(radius * sweep),
+            chord_bearing=Bearing.from_quadrant_text("N90°00'00\"E"),
+            chord_distance=Distance(2 * radius * math.sin(sweep / 2)),
+            curve_direction=CurveDirection.COUNTERCLOCKWISE,
+        )
+        traverse = TraverseModel(calls=(curve,))
+
+        self.assertIsNone(curve.get_skip_reason())
+        points = StandardTraverseCalculator().compute_coordinates(
+            traverse,
+            Point2D(0, 0),
+        )
+        self.assertEqual(len(points), 2)
+        self.assertAlmostEqual(points[-1].easting, curve.chord_distance.value)
+        self.assertAlmostEqual(points[-1].northing, 0.0)
+        report = SurveyClosureValidator(StandardTraverseCalculator()).evaluate_closure(
+            traverse,
+            Point2D(0, 0),
+            min_precision_threshold=1,
+        )
+        self.assertAlmostEqual(report.total_perimeter, radius * sweep)
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            output_path = Path(temporary_directory) / "curve.dxf"
+            result_path = create_cad_export_service().generate_dxf_file(
+                points,
+                traverse,
+                CadExportConfig(output_path),
+            )
+            modelspace = ezdxf.readfile(result_path).modelspace()
+            polylines = list(modelspace.query("LWPOLYLINE"))
+            vertices = polylines[0].get_points("xyb")
+
+            self.assertEqual(len(polylines), 1)
+            self.assertAlmostEqual(vertices[0][2], math.tan(sweep / 4))
+            self.assertEqual(len(list(modelspace.query("TEXT"))), 1)
+
+            clockwise = replace(
+                curve,
+                curve_direction=CurveDirection.CLOCKWISE,
+            )
+            clockwise_path = Path(temporary_directory) / "clockwise.dxf"
+            clockwise_result = create_cad_export_service().generate_dxf_file(
+                StandardTraverseCalculator().compute_coordinates(
+                    TraverseModel(calls=(clockwise,)),
+                    Point2D(0, 0),
+                ),
+                TraverseModel(calls=(clockwise,)),
+                CadExportConfig(clockwise_path),
+            )
+            clockwise_polyline = list(
+                ezdxf.readfile(clockwise_result)
+                .modelspace()
+                .query("LWPOLYLINE")
+            )[0]
+            self.assertAlmostEqual(
+                clockwise_polyline.get_points("xyb")[0][2],
+                -math.tan(sweep / 4),
+            )
+
+    def test_inconsistent_curve_measurements_are_skipped(self) -> None:
+        curve = ParsedCall(
+            sequence_index=1,
+            bearing=None,
+            distance=None,
+            raw_text="inconsistent curve",
+            call_type=CallTypeEnum.CURVE,
+            radius=Distance(100),
+            arc_length=Distance(100 * math.pi / 2),
+            chord_bearing=Bearing.from_quadrant_text("N90°00'00\"E"),
+            chord_distance=Distance(10),
+            curve_direction=CurveDirection.CLOCKWISE,
+        )
+        traverse = TraverseModel(calls=(curve,))
+
+        self.assertIn("inconsistent", curve.get_skip_reason())
+        self.assertEqual(
+            StandardTraverseCalculator().compute_coordinates(
+                traverse,
+                Point2D(0, 0),
+            ),
+            [Point2D(0, 0), Point2D(0, 0)],
+        )
+
+    def test_dxf_keeps_geometry_on_separate_segments_around_skipped_call(self) -> None:
+        traverse = TraverseModel(
+            calls=(
+                ParsedCall(
+                    1,
+                    Bearing.from_quadrant_text("N90°00'00\"E"),
+                    Distance(10),
+                ),
+                ParsedCall(2, None, None, raw_text="unclear course"),
+                ParsedCall(
+                    3,
+                    Bearing.from_quadrant_text("N0°00'00\"E"),
+                    Distance(20),
+                ),
+            )
+        )
+        points = StandardTraverseCalculator().compute_coordinates(
+            traverse,
+            Point2D(0, 0),
+        )
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            output_path = Path(temporary_directory) / "partial.dxf"
+            result = create_cad_export_service().generate_dxf_file(
+                points,
+                traverse,
+                CadExportConfig(output_path),
+            )
+            modelspace = ezdxf.readfile(result).modelspace()
+            polylines = list(modelspace.query("LWPOLYLINE"))
+            skipped_notes = list(modelspace.query("TEXT[layer=='SURVEY_SKIPPED_CALLS']"))
+
+            self.assertEqual(len(polylines), 2)
+            self.assertEqual(len(skipped_notes), 1)
+            self.assertIn("SKIPPED CALL 2:", skipped_notes[0].dxf.text)
+
+    def test_skipped_call_exports_partial_geometry_without_closure_claim(self) -> None:
+        traverse = TraverseModel(
+            calls=(
+                ParsedCall(
+                    1,
+                    Bearing.from_quadrant_text("N90°00'00\"E"),
+                    Distance(100),
+                ),
+                ParsedCall(
+                    2,
+                    bearing=None,
+                    distance=None,
+                    raw_text="thence unclear",
+                ),
+                ParsedCall(
+                    3,
+                    Bearing.from_quadrant_text("N0°00'00\"E"),
+                    Distance(50),
+                ),
+            )
+        )
+        parser = FakeParsingService(traverse)
+        exporter = RecordingExporter()
+
+        class FailIfValidated:
+            def evaluate_closure(self, *args):
+                raise AssertionError(
+                    f"Closure must not be evaluated for a partial traverse: {args}"
+                )
+
+        service = SurveyProcessingApplicationService(
+            parser,
+            StandardTraverseCalculator(),
+            FailIfValidated(),
+            exporter,
+            SurveyFeedbackService(),
+        )
+        result = service.process_survey_text(
+            "source legal text",
+            Point2D(0, 0),
+            5000,
+            CadExportConfig(Path("unused.dxf")),
+        )
+
+        self.assertIsNone(result.closure_report)
+        self.assertEqual(result.output_file_path, "unused.dxf")
+        self.assertEqual(len(exporter.points), 4)
 
     def test_cad_layer_prefix_is_used_and_dxf_can_be_reopened(self) -> None:
         traverse = square_traverse()
@@ -480,7 +697,7 @@ class ApplicationWorkflowTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as temporary_directory:
             output_path = Path(temporary_directory) / "survey.dxf"
-            result = CadExportService().generate_dxf_file(
+            result = create_cad_export_service().generate_dxf_file(
                 points,
                 traverse,
                 CadExportConfig(output_path, layer_prefix="BOUNDARY"),

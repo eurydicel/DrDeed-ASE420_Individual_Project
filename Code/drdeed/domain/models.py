@@ -204,18 +204,62 @@ class ParsedCall:  # one line or curve call in a traverse
     chord_bearing: Bearing | None = None
     chord_distance: Distance | None = None
     curve_direction: CurveDirection | None = None
+    skip_reason: str | None = None
 
     def __post_init__(self) -> None:
         if self.sequence_index < 1:
             raise ValueError("Call sequence index must be at least 1.")
-        if self.call_type is CallTypeEnum.LINE:
-            if self.bearing is None or self.distance is None:
-                raise ValueError("A line call requires a bearing and distance.")
-        elif self.call_type is not CallTypeEnum.CURVE:
+        if not isinstance(self.call_type, CallTypeEnum):
             raise ValueError(f"Unsupported call type: {self.call_type!r}.")
 
     def is_curve(self) -> bool:
         return self.call_type is CallTypeEnum.CURVE
+
+    def get_skip_reason(self) -> str | None:
+        if self.skip_reason:
+            return self.skip_reason
+        if self.is_curve():
+            missing = []
+            if self.radius is None:
+                missing.append("radius")
+            if self.arc_length is None:
+                missing.append("arc length")
+            if self.chord_bearing is None:
+                missing.append("chord bearing")
+            if self.chord_distance is None:
+                missing.append("chord distance")
+            if self.curve_direction is None:
+                missing.append("curve direction")
+            if missing:
+                return f"curve is missing {', '.join(missing)}"
+
+            sweep = self.get_curve_sweep_radians()
+            if sweep is None or not math.isfinite(sweep) or not 0 < sweep < 2 * math.pi:
+                return "curve arc length and radius define an invalid sweep"
+            expected_chord = 2 * self.radius.value * abs(math.sin(sweep / 2))
+            if not math.isfinite(expected_chord) or not math.isclose(
+                self.chord_distance.value,
+                expected_chord,
+                rel_tol=1e-3,
+                abs_tol=0.01,
+            ):
+                return "curve chord distance is inconsistent with its radius and arc length"
+            return None
+        if self.bearing is None and self.distance is None:
+            return "missing bearing and distance"
+        if self.bearing is None:
+            return "missing bearing"
+        if self.distance is None:
+            return "missing distance"
+        return None
+
+    def get_curve_sweep_radians(self) -> float | None:
+        if self.radius is None or self.arc_length is None:
+            return None
+        return self.arc_length.value / self.radius.value
+
+    def is_skipped(self) -> bool:
+        return self.get_skip_reason() is not None
 
 
 @dataclass(frozen=True)
@@ -285,7 +329,7 @@ class TraverseModel:  # groups ordered calls and the POB description
 @dataclass(frozen=True)
 class SurveyProcessingResult:
     traverse: TraverseModel
-    closure_report: ClosureReport
+    closure_report: ClosureReport | None
     points: tuple[Point2D, ...]
     output_file_path: str | None
     correction_attempts: int

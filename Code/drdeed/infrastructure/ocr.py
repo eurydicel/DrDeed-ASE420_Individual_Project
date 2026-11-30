@@ -70,13 +70,15 @@ class DefaultDocumentIngestionService(IDocumentIngestionService):
 
 class TextExtractorRegistry(ITextExtractorRegistry):
     def __init__(self) -> None:
-        self.extractors: list[ITextExtractor] = []
+        self._extractors: list[ITextExtractor] = []
 
     def register_extractor(self, extractor: ITextExtractor) -> None:
-        self.extractors.append(extractor)
+        self._extractors.append(extractor)
 
     def find_supported_extractors(self, doc: Document) -> list[ITextExtractor]:
-        return [extractor for extractor in self.extractors if extractor.supports(doc)]
+        return [
+            extractor for extractor in self._extractors if extractor.supports(doc)
+        ]
 
 
 class WordDocumentExtractor(ITextExtractor):

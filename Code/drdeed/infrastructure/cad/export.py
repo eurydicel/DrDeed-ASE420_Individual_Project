@@ -1,6 +1,7 @@
 """DXF export services with separate layer, drawing, and annotation roles."""
 
 from collections.abc import Sequence
+import math
 from pathlib import Path
 
 import ezdxf
@@ -23,7 +24,7 @@ from ...domain.models import (
 
 
 class CurveCadExportNotSupportedError(NotImplementedError):
-    """Raised until curve geometry can be exported without approximating it."""
+    """Compatibility exception; incomplete curve calls are marked as skipped."""
 
 
 class StandardCadLayerManager(ICadLayerManager):
@@ -32,10 +33,11 @@ class StandardCadLayerManager(ICadLayerManager):
         document: Drawing,
         layer_prefix: str,
     ) -> None:
-        # Create the two standard layers only if they are not already present.
+        # Create standard layers only if they are not already present.
         for name in (
             self.get_layer_name("traverse", layer_prefix),
             self.get_layer_name("annotations", layer_prefix),
+            self.get_layer_name("skipped", layer_prefix),
         ):
             if name not in document.layers:
                 document.layers.new(name)
@@ -45,6 +47,7 @@ class StandardCadLayerManager(ICadLayerManager):
         layer_names = {
             "traverse": f"{layer_prefix}_TRAVERSE",
             "annotations": f"{layer_prefix}_ANNOTATIONS",
+            "skipped": f"{layer_prefix}_SKIPPED_CALLS",
         }
         try:
             return layer_names[purpose]
@@ -120,11 +123,6 @@ class EzdxfCadDrawer(ICadDrawer):
         traverse: TraverseModel,
         config: CadExportConfig,
     ) -> None:
-        if any(call.is_curve() for call in traverse.calls):
-            raise CurveCadExportNotSupportedError(
-                "Curve calls are retained in the parsed model, but the current "
-                "DXF drawer cannot yet represent their arc geometry."
-            )
         if len(points) != len(traverse.calls) + 1:
             raise ValueError("Provide one more coordinate point than traverse calls.")
 
@@ -133,25 +131,59 @@ class EzdxfCadDrawer(ICadDrawer):
             config.layer_prefix,
         )
         modelspace = document.modelspace()
-        # Use one lightweight polyline for the ordered straight-line vertices.
-        modelspace.add_lwpolyline(
-            [(point.easting, point.northing) for point in points],
-            dxfattribs={
-                "layer": self._layer_manager.get_layer_name(
-                    "traverse",
-                    config.layer_prefix,
-                ),
-            },
-        )
+        segments: list[list[tuple[float, float, float]]] = []
+        current_segment = [(points[0].easting, points[0].northing, 0.0)]
+        skipped_count = 0
+        for index, call in enumerate(traverse.calls):
+            start_point, end_point = points[index:index + 2]
+            if call.is_skipped():
+                if len(current_segment) > 1:
+                    segments.append(current_segment)
+                current_segment = [(end_point.easting, end_point.northing, 0.0)]
+                skipped_count += 1
+                reason = call.get_skip_reason() or "unsupported call"
+                modelspace.add_text(
+                    f"SKIPPED CALL {call.sequence_index}: {reason}; "
+                    "later positions may be offset",
+                    dxfattribs={
+                        "layer": self._layer_manager.get_layer_name(
+                            "skipped",
+                            config.layer_prefix,
+                        ),
+                        "height": config.text_height,
+                        "insert": (
+                            start_point.easting,
+                            start_point.northing
+                            - (skipped_count - 1) * config.text_height * 1.5,
+                        ),
+                    },
+                )
+                continue
 
-        if config.include_annotations:
-            # Pair each call with its start and end points for its label.
-            for call, start_point, end_point in zip(
-                traverse.calls,
-                points[:-1],
-                points[1:],
-                strict=True,
-            ):
+            if call.is_curve():
+                sweep = call.get_curve_sweep_radians()
+                if sweep is None or call.curve_direction is None:
+                    raise ValueError(
+                        f"Curve call {call.sequence_index} has no valid arc geometry."
+                    )
+                bulge = math.tan(sweep / 4.0)
+                if call.curve_direction.value == "clockwise":
+                    bulge = -bulge
+            else:
+                bulge = 0.0
+                if call.bearing is None or call.distance is None:
+                    raise ValueError(
+                        f"Call {call.sequence_index} has no skip reason but is incomplete."
+                    )
+            current_segment[-1] = (
+                start_point.easting,
+                start_point.northing,
+                bulge,
+            )
+            current_segment.append(
+                (end_point.easting, end_point.northing, 0.0)
+            )
+            if config.include_annotations:
                 self._annotation_renderer.annotate_call(
                     modelspace,
                     start_point,
@@ -159,14 +191,24 @@ class EzdxfCadDrawer(ICadDrawer):
                     call,
                     config,
                 )
+        if len(current_segment) > 1:
+            segments.append(current_segment)
+
+        for segment in segments:
+            modelspace.add_lwpolyline(
+                segment,
+                format="xyb",
+                dxfattribs={
+                    "layer": self._layer_manager.get_layer_name(
+                        "traverse",
+                        config.layer_prefix,
+                    ),
+                },
+            )
 
 
 class CadExportService(ICadExportService):
-    def __init__(self, drawer: ICadDrawer | None = None) -> None:
-        if drawer is None:
-            layer_manager = StandardCadLayerManager()
-            annotation_renderer = SurveyAnnotationRenderer(layer_manager)
-            drawer = EzdxfCadDrawer(layer_manager, annotation_renderer)
+    def __init__(self, drawer: ICadDrawer) -> None:
         self._drawer = drawer
 
     def generate_dxf_file(

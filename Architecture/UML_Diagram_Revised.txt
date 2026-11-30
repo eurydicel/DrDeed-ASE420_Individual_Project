@@ -15,6 +15,7 @@ package "Domain Layer - Ingestion & OCR Models" #ECEFF1 {
         TIFF
         DOCX
         DOC
+        TXT
     }
 
     class Document {
@@ -34,6 +35,21 @@ package "Domain Layer - Ingestion & OCR Models" #ECEFF1 {
         + getConfidenceScore() : float
     }
 
+    class Distance {
+        - value : double
+    }
+
+    class Bearing {
+        - quadrant : String
+        - degrees : int
+        - minutes : int
+        - seconds : Decimal
+        + fromQuadrantText(text : String) : Bearing
+        + fromAzimuthDegrees(azimuthDegrees : double) : Bearing
+        + azimuthDegrees : double
+        + toQuadrantText() : String
+    }
+
     class OcrQualityScore {
         - engineConfidence : float
         - domainLexiconScore : float
@@ -45,38 +61,52 @@ package "Domain Layer - Ingestion & OCR Models" #ECEFF1 {
 }
 
 package "Domain Layer - Survey & Math Models" #ECEFF1 {
+    enum CallTypeEnum {
+        LINE
+        CURVE
+    }
+
+    enum CurveDirection {
+        CLOCKWISE
+        COUNTERCLOCKWISE
+    }
+
     class Point2D {
         - easting : double
         - northing : double
-        + getEasting() : double
-        + getNorthing() : double
     }
 
     class TraverseModel {
         - pointOfBeginningDesc : String
-        - calls : List<ParsedCall>
+        - calls : Tuple<ParsedCall>
         - sourceText : String
-        + getCalls() : List<ParsedCall>
+        + getCalls() : Tuple<ParsedCall>
     }
 
     class ParsedCall {
         - sequenceIndex : int
         - rawText : String
         - callType : CallTypeEnum
-        - bearing : Bearing
-        - distance : Distance
-        - radius : Distance
-        - arcLength : Distance
-        - chordBearing : Bearing
+        - bearing : Optional<Bearing>
+        - distance : Optional<Distance>
+        - radius : Optional<Distance>
+        - arcLength : Optional<Distance>
+        - chordBearing : Optional<Bearing>
+        - chordDistance : Optional<Distance>
+        - curveDirection : Optional<CurveDirection>
+        - skipReason : Optional<String>
         + isCurve() : boolean
+        + getCurveSweepRadians() : Optional<double>
+        + getSkipReason() : Optional<String>
+        + isSkipped() : boolean
     }
 
     class ClosureReport {
         - totalPerimeter : double
         - closureErrorDistance : double
         - precisionRatio : double
-        - closureErrorBearing : Bearing
-        - isAcceptable : boolean
+        - closureErrorBearing : Optional<Bearing>
+        - acceptable : boolean
         + getPrecisionRatio() : double
         + isAcceptable() : boolean
     }
@@ -84,7 +114,7 @@ package "Domain Layer - Survey & Math Models" #ECEFF1 {
     class ParsingCorrectionFeedback {
         - closureErrorDistance : double
         - precisionRatio : double
-        - flaggedCallIndices : List<int>
+        - flaggedCallIndices : Tuple<int>
         - correctionHint : String
         + getFlaggedIndices() : List<int>
         + getCorrectionHint() : String
@@ -97,23 +127,29 @@ package "Domain Layer - Survey & Math Models" #ECEFF1 {
         - includeAnnotations : boolean
         + getOutputFilePath() : String
     }
+
+    class SurveyProcessingResult {
+        - traverse : TraverseModel
+        - closureReport : Optional<ClosureReport>
+        - points : Tuple<Point2D>
+        - outputFilePath : Optional<String>
+        - correctionAttempts : int
+        + getTraverse() : TraverseModel
+    }
 }
 
 package "Application Layer - Workflow Orchestration" #E3F2FD {
     class SurveyProcessingApplicationService {
-        - ingestionService : IDocumentIngestionService
-        - extractionService : IOcrExtractionService
+        - ingestionService : Optional<IDocumentIngestionService>
+        - extractionService : Optional<IOcrExtractionService>
         - parsingService : ISurveyParsingService
+        - calculator : ITraverseCalculator
         - validationService : ITraverseValidationService
         - exportService : ICadExportService
-        + processSurveyDocument(doc : Document) : SurveyProcessingResult
-    }
-
-    class SurveyProcessingResult {
-        - traverse : TraverseModel
-        - closureReport : ClosureReport
-        - outputFilePath : String
-        + getTraverse() : TraverseModel
+        - feedbackService : ISurveyFeedbackService
+        + processSurveyDocument(doc : Document, pob : Point2D, threshold : double, config : CadExportConfig) : SurveyProcessingResult
+        + processSurveyDocumentPath(path : String, pob : Point2D, threshold : double, config : CadExportConfig) : SurveyProcessingResult
+        + processSurveyText(text : String, pob : Point2D, threshold : double, config : CadExportConfig) : SurveyProcessingResult
     }
 }
 
@@ -208,18 +244,32 @@ package "Survey Parsing & Validation Services" #FFF3E0 {
         + parse(rawText : String) : TraverseModel
     }
 
+    interface PromptableSurveyParser extends ISurveyParser {
+        + parsePrompt(prompt : String, sourceText : String) : TraverseModel
+    }
+
     interface IParsingRecoveryService {
         + retryWithFeedback(rawText : String, feedback : ParsingCorrectionFeedback) : TraverseModel
     }
 
+    interface ISurveyFeedbackService {
+        + generateFeedback(traverse : TraverseModel, report : ClosureReport) : ParsingCorrectionFeedback
+    }
+
+    interface IChatModelClient {
+        + complete(systemPrompt : String, userPrompt : String, responseSchema : Map<String, Object>) : String
+    }
+
     interface ISurveyParsingService {
         + parse(rawText : String) : TraverseModel
+        + retryWithFeedback(rawText : String, feedback : ParsingCorrectionFeedback) : TraverseModel
     }
 
     class LlmSurveyParser implements ISurveyParser {
-        - modelName : String
-        - temperature : double
+        - client : IChatModelClient
+        - prompter : SystemSurveyPrompter
         + parse(rawText : String) : TraverseModel
+        + parsePrompt(prompt : String, sourceText : String) : TraverseModel
     }
 
     class SystemSurveyPrompter {
@@ -228,8 +278,15 @@ package "Survey Parsing & Validation Services" #FFF3E0 {
         + buildCorrectionPrompt(rawText : String, feedback : ParsingCorrectionFeedback) : String
     }
 
+    class OllamaChatClient implements IChatModelClient {
+        - modelName : String
+        - endpoint : String
+        - timeoutSeconds : double
+        + complete(systemPrompt : String, userPrompt : String, responseSchema : Map<String, Object>) : String
+    }
+
     class ParsingRecoveryService implements IParsingRecoveryService {
-        - parser : ISurveyParser
+        - parser : PromptableSurveyParser
         - prompter : SystemSurveyPrompter
         + retryWithFeedback(rawText : String, feedback : ParsingCorrectionFeedback) : TraverseModel
     }
@@ -237,11 +294,11 @@ package "Survey Parsing & Validation Services" #FFF3E0 {
     class SurveyParsingService implements ISurveyParsingService {
         - parser : ISurveyParser
         - recoveryService : IParsingRecoveryService
-        - validationService : ITraverseValidationService
         + parse(rawText : String) : TraverseModel
+        + retryWithFeedback(rawText : String, feedback : ParsingCorrectionFeedback) : TraverseModel
     }
 
-    class SurveyFeedbackService {
+    class SurveyFeedbackService implements ISurveyFeedbackService {
         + generateFeedback(traverse : TraverseModel, report : ClosureReport) : ParsingCorrectionFeedback
     }
 }
@@ -252,7 +309,7 @@ package "Geometry & Verification Services" #E8F5E9 {
     }
 
     interface ITraverseValidationService {
-        + evaluateClosure(traverse : TraverseModel, minPrecisionThreshold : double) : ClosureReport
+        + evaluateClosure(traverse : TraverseModel, pob : Point2D, minPrecisionThreshold : double) : ClosureReport
     }
 
     class StandardTraverseCalculator implements ITraverseCalculator {
@@ -261,22 +318,23 @@ package "Geometry & Verification Services" #E8F5E9 {
 
     class SurveyClosureValidator implements ITraverseValidationService {
         - calculator : ITraverseCalculator
-        + evaluateClosure(traverse : TraverseModel, minPrecisionThreshold : double) : ClosureReport
+        + __init__(calculator : ITraverseCalculator) : void
+        + evaluateClosure(traverse : TraverseModel, pob : Point2D, minPrecisionThreshold : double) : ClosureReport
     }
 }
 
 package "CAD Export Services" #F3E5F5 {
     interface ICadLayerManager {
-        + initializeStandardLayers(doc : Object) : void
-        + getLayerName(purpose : String) : String
+        + initializeStandardLayers(document : Drawing, layerPrefix : String) : void
+        + getLayerName(purpose : String, layerPrefix : String) : String
     }
 
     interface ICadAnnotationRenderer {
-        + annotateCall(msp : Object, startPt : Point2D, endPt : Point2D, call : ParsedCall) : void
+        + annotateCall(modelspace : Modelspace, startPoint : Point2D, endPoint : Point2D, call : ParsedCall, config : CadExportConfig) : void
     }
 
     interface ICadDrawer {
-        + drawTraverse(points : List<Point2D>, traverse : TraverseModel, config : CadExportConfig) : void
+        + drawTraverse(document : Drawing, points : List<Point2D>, traverse : TraverseModel, config : CadExportConfig) : void
     }
 
     interface ICadExportService {
@@ -284,23 +342,44 @@ package "CAD Export Services" #F3E5F5 {
     }
 
     class StandardCadLayerManager implements ICadLayerManager {
-        + initializeStandardLayers(doc : Object) : void
-        + getLayerName(purpose : String) : String
+        + initializeStandardLayers(document : Drawing, layerPrefix : String) : void
+        + getLayerName(purpose : String, layerPrefix : String) : String
     }
 
     class SurveyAnnotationRenderer implements ICadAnnotationRenderer {
-        + annotateCall(msp : Object, startPt : Point2D, endPt : Point2D, call : ParsedCall) : void
+        - layerManager : ICadLayerManager
+        + annotateCall(modelspace : Modelspace, startPoint : Point2D, endPoint : Point2D, call : ParsedCall, config : CadExportConfig) : void
     }
 
     class EzdxfCadDrawer implements ICadDrawer {
         - layerManager : ICadLayerManager
         - annotationRenderer : ICadAnnotationRenderer
-        + drawTraverse(points : List<Point2D>, traverse : TraverseModel, config : CadExportConfig) : void
+        + drawTraverse(document : Drawing, points : List<Point2D>, traverse : TraverseModel, config : CadExportConfig) : void
     }
 
     class CadExportService implements ICadExportService {
         - drawer : ICadDrawer
+        + __init__(drawer : ICadDrawer) : void
         + generateDxfFile(points : List<Point2D>, traverse : TraverseModel, config : CadExportConfig) : String
+    }
+}
+
+package "Presentation & Composition" #FFFDE7 {
+    class ApplicationBootstrap {
+        + createApplicationService(modelName : String) : SurveyProcessingApplicationService
+    }
+
+    class SurveyProcessingWindow {
+        - applicationService : SurveyProcessingApplicationService
+        + __init__(root : Tk, applicationService : SurveyProcessingApplicationService) : void
+        - startProcessing() : void
+        - processInBackground(...) : void
+        - pollResults() : void
+        - showResult(result : SurveyProcessingResult) : void
+    }
+
+    class DesktopLauncher {
+        + main() : void
     }
 }
 
@@ -308,8 +387,10 @@ package "CAD Export Services" #F3E5F5 {
 SurveyProcessingApplicationService --> IDocumentIngestionService
 SurveyProcessingApplicationService --> IOcrExtractionService
 SurveyProcessingApplicationService --> ISurveyParsingService
+SurveyProcessingApplicationService --> ITraverseCalculator
 SurveyProcessingApplicationService --> ITraverseValidationService
 SurveyProcessingApplicationService --> ICadExportService
+SurveyProcessingApplicationService --> ISurveyFeedbackService
 
 TextExtractorRegistry "1" o-- "many" ITextExtractor : manages
 OcrExtractionService --> ITextExtractorRegistry : queries
@@ -322,12 +403,39 @@ LlmSurveyParser ..> TraverseModel : produces
 SystemSurveyPrompter ..> ParsingCorrectionFeedback : uses for correction prompt
 SurveyParsingService --> ISurveyParser : delegates parsing
 SurveyParsingService --> IParsingRecoveryService : retries on invalid parse
-SurveyParsingService --> ITraverseValidationService : validates closure
 SurveyFeedbackService ..> ClosureReport : evaluates
 SurveyFeedbackService ..> ParsingCorrectionFeedback : constructs
+LlmSurveyParser --> IChatModelClient : requests structured parse
+LlmSurveyParser ..> SystemSurveyPrompter : builds prompts
+ParsingRecoveryService --> PromptableSurveyParser : retries with prompt
+ApplicationBootstrap ..> SurveyProcessingApplicationService : composes dependencies
+ApplicationBootstrap ..> DefaultDocumentIngestionService : constructs
+ApplicationBootstrap ..> OcrExtractionService : constructs
+ApplicationBootstrap ..> SurveyParsingService : constructs
+ApplicationBootstrap ..> LlmSurveyParser : constructs
+ApplicationBootstrap ..> OllamaChatClient : constructs
+ApplicationBootstrap ..> ParsingRecoveryService : constructs
+ApplicationBootstrap ..> TextExtractorRegistry : registers extractor adapters
+ApplicationBootstrap ..> StandardTraverseCalculator : shares with validator
+ApplicationBootstrap ..> SurveyClosureValidator : constructs
+ApplicationBootstrap ..> StandardCadLayerManager : constructs
+ApplicationBootstrap ..> SurveyAnnotationRenderer : constructs
+ApplicationBootstrap ..> EzdxfCadDrawer : constructs
+ApplicationBootstrap ..> CadExportService : constructs
+ApplicationBootstrap ..> SurveyFeedbackService : constructs
+SurveyProcessingWindow --> SurveyProcessingApplicationService : submits work
+DesktopLauncher ..> ApplicationBootstrap : creates application services
+DesktopLauncher ..> SurveyProcessingWindow : launches UI
 
 SurveyClosureValidator --> ITraverseCalculator : uses for coordinate math
 SurveyClosureValidator ..> ClosureReport : generates
+
+ParsedCall --> Bearing
+ParsedCall --> Distance
+ParsedCall --> CallTypeEnum
+ParsedCall --> CurveDirection
+SurveyProcessingResult --> TraverseModel
+SurveyProcessingResult --> ClosureReport
 
 EzdxfCadDrawer --> ICadLayerManager : manages layers
 EzdxfCadDrawer --> ICadAnnotationRenderer : delegates text & dimensions
@@ -335,5 +443,13 @@ EzdxfCadDrawer ..> CadExportConfig : reads settings
 CadExportService --> ICadDrawer : delegates drawing tasks
 CadExportService ..> Point2D : consumes calculated vertices
 CadExportService ..> TraverseModel : reads call metadata for labeling
+
+note bottom
+  Curve calls require radius, arc length, chord bearing,
+  chord distance, and direction. Sweep is arc length / radius;
+  inconsistent or incomplete calls are skipped. Closure is
+  unavailable for traverses containing skipped calls. Valid
+  circular curves are exported as DXF bulged polyline segments.
+end note
 
 @enduml

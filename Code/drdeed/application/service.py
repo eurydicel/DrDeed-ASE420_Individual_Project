@@ -6,6 +6,7 @@ from ..contracts.interfaces import (
     ICadExportService,
     IDocumentIngestionService,
     IOcrExtractionService,
+    ISurveyFeedbackService,
     ITraverseCalculator,
     ITraverseValidationService,
     ISurveyParsingService,
@@ -18,7 +19,6 @@ from ..domain.models import (
     SurveyProcessingResult,
     TraverseModel,
 )
-from .parsing import SurveyFeedbackService
 
 
 class SurveyProcessingApplicationService: #orchestrate the process
@@ -28,7 +28,7 @@ class SurveyProcessingApplicationService: #orchestrate the process
         calculator: ITraverseCalculator,
         validation_service: ITraverseValidationService,
         export_service: ICadExportService,
-        feedback_service: SurveyFeedbackService | None = None,
+        feedback_service: ISurveyFeedbackService,
         ingestion_service: IDocumentIngestionService | None = None,
         extraction_service: IOcrExtractionService | None = None,
     ) -> None:
@@ -36,7 +36,7 @@ class SurveyProcessingApplicationService: #orchestrate the process
         self._calculator = calculator
         self._validation_service = validation_service
         self._export_service = export_service
-        self._feedback_service = feedback_service or SurveyFeedbackService()
+        self._feedback_service = feedback_service
         self._ingestion_service = ingestion_service
         self._extraction_service = extraction_service
 
@@ -93,25 +93,33 @@ class SurveyProcessingApplicationService: #orchestrate the process
             raise ValueError("Minimum precision threshold must be finite and positive.")
 
         traverse = self._parsing_service.parse(raw_text) #parse using classes in parsing.py
-        points, report = self._calculate_and_validate(#check and validate within minimum threshold
-            traverse,
-            pob,
-            min_precision_threshold,
-        )
         correction_attempts = 0
 
-        if not report.is_acceptable(): #try to correct
-            feedback = self._feedback_service.generate_feedback(traverse, report)
-            traverse = self._parsing_service.retry_with_feedback(raw_text, feedback)
+        if self._has_skipped_calls(traverse):
+            points = self._calculator.compute_coordinates(traverse, pob)
+            report = None
+        else:
             points, report = self._calculate_and_validate(
                 traverse,
                 pob,
                 min_precision_threshold,
             )
-            correction_attempts = 1
+            if not report.is_acceptable(): #try to correct
+                feedback = self._feedback_service.generate_feedback(traverse, report)
+                traverse = self._parsing_service.retry_with_feedback(raw_text, feedback)
+                correction_attempts = 1
+                if self._has_skipped_calls(traverse):
+                    points = self._calculator.compute_coordinates(traverse, pob)
+                    report = None
+                else:
+                    points, report = self._calculate_and_validate(
+                        traverse,
+                        pob,
+                        min_precision_threshold,
+                    )
 
         output_path = None
-        if report.is_acceptable(): #if unacceptable, don't output
+        if report is None or report.is_acceptable():
             output_path = self._export_service.generate_dxf_file(
                 points,
                 traverse,
@@ -125,6 +133,10 @@ class SurveyProcessingApplicationService: #orchestrate the process
             output_file_path=output_path,
             correction_attempts=correction_attempts,
         )
+
+    @staticmethod
+    def _has_skipped_calls(traverse: TraverseModel) -> bool:
+        return any(call.is_skipped() for call in traverse.calls)
 
     def _calculate_and_validate( #get the closure
         self,
