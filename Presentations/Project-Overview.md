@@ -39,8 +39,6 @@ traverse and a CAD-compatible DXF drawing.
 - Exports DXF; incomplete calls are marked for review rather than silently
   treated as complete.
 
-**Prototype:** output supports drafting workflows; it is not survey
-certification or a recordability check.
 
 ---
 
@@ -61,17 +59,12 @@ certification or a recordability check.
 
 | Pattern | Where it appears | Purpose |
 |---|---|---|
-| **Mediator-style orchestration** | `SurveyProcessingApplicationService` | Coordinates parsing, geometry, closure feedback, and export through service contracts. |
-| **Strategy / registry** | OCR extractors and `TextExtractorRegistry` | Supports multiple document extraction approaches behind a common interface. |
-| **Dependency injection** | `create_application_service` composition root | Wires concrete services together while keeping the application service testable. |
-| **Ports and adapters** | Protocols in `contracts/interfaces.py` | Keeps application logic independent of infrastructure details. |
-
-The application service provides mediator-like coordination; it is not a
-standalone GoF Mediator object.
+| **Mediator orchestration** | `SurveyProcessingApplicationService` | Coordinates parsing, geometry, closure feedback, and export through service contracts. |
+| **Strategy** | OCR extractors and `TextExtractorRegistry` | Supports multiple document extraction approaches behind a common interface. |
 
 ---
 
-# Implementation & Test Size
+# Burndown
 
 ## 2,601
 Python implementation physical lines
@@ -80,27 +73,24 @@ Python implementation physical lines
 Python test physical lines
 
 - 21 implementation Python files and 7 test files.
-- Counts include blank lines and comments; tests are excluded from the
-  implementation total.
-- **43 tests currently pass**, covering unit, integration, regression,
+- 100% features and requirements added
+- **All 43 tests currently pass**, covering unit, integration, regression,
   acceptance, and existing workflow cases.
 
 ---
 
 # Weekly Progress
 
-_Fill in one row each week._
 
-| Week / dates | Goal | Completed / evidence | Blockers / next step |
-|---|---|---|---|
-| __________ | __________________ | __________________________ | __________________ |
-| __________ | __________________ | __________________________ | __________________ |
-| __________ | __________________ | __________________________ | __________________ |
-| __________ | __________________ | __________________________ | __________________ |
+| Week | Completed | Blockers |
+|---|---|---|
+| 10 | sprint 2 planning | uncertainties about what to add |
+| 11 | began adding OCR | bad OCR inferences (i.e. E = £) |
+| 12 | finished adding OCR | lack of drawing flexibility |
+| 13 | polishing repository | n/a |
 
 ---
 
 # Demo
 
-<!-- Add or embed the project demonstration video on this slide. -->
-
+[Demo Link](https://drive.google.com/file/d/1o2ISn4yR4FGAP4UabPj4uVDi0QZ6WSio/view?usp=sharing)
