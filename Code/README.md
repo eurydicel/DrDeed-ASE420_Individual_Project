@@ -111,3 +111,17 @@ From the repository root:
 $env:PYTHONPATH = "Code"
 .\.venv\Scripts\python.exe -m unittest discover -s Code\tests -v
 ```
+
+The suite is organized so each testing level is explicit:
+
+- Unit: domain models and validation in `tests/test_unit_domain.py`.
+- Integration: parser, geometry, closure, and DXF components wired together in
+  `tests/test_integration_application.py`.
+- Regression: fixed edge cases and known failure modes in
+  `tests/test_regression_cases.py`.
+- Acceptance: end-user workflows for producing a reopenable closed-survey DXF
+  in `tests/test_acceptance_workflow.py`.
+
+The existing workflow and CAD test modules are also included in the unittest
+discovery command. No Ollama server or external model is required for these
+tests; conventional parser fixtures avoid network and model dependencies.
