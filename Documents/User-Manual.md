@@ -3,11 +3,15 @@ marp: true
 theme: default
 size: 16:9
 paginate: true
+style: |
+  section { font-size: 24px; line-height: 1.25; }
+  section table { font-size: 0.78em; }
+  section pre { font-size: 0.78em; }
 ---
 
 # DrDeed User Manual
 
-## Turn a legal description into a reviewable DXF
+## From legal description to reviewable DXF
 
 ASE 420 Individual Project
 
@@ -15,152 +19,133 @@ ASE 420 Individual Project
 
 # What DrDeed does
 
-DrDeed reads pasted legal-description text or a supported document, interprets
-ordered survey calls, calculates traverse coordinates, checks closure, and can
-export a CAD-compatible DXF.
+DrDeed turns legal-description text or a supported document into a survey
+traverse and CAD-compatible DXF.
 
-- Use the desktop application on Windows with Python and Ollama installed.
-- The default parser uses a local Qwen3 model; complete, supported line calls
-  can be parsed without a model request.
-- PDF, Word, and image documents can be read through text extraction or OCR.
-- Treat every parsed call and drawing as a draft for professional review.
+- Extracts text, parses calls, calculates coordinates, and checks closure.
+- Keeps skipped or uncertain calls visible for review.
+- **Drafting aid only:** not survey certification or a substitute for a
+  licensed surveyor.
 
-> DrDeed does not certify a survey, validate recordability, or replace a
-> licensed surveyor's judgment.
+---
+
+# Before you start
+
+- Install Python and [Ollama](https://ollama.com/download).
+- Download the default local model:
+
+  ```powershell
+  ollama pull qwen3:8b
+  ```
+
+- For image or scanned-PDF OCR, install Tesseract and add `tesseract` to `PATH`.
+- Scanned PDFs also require PyMuPDF. Legacy `.doc` files require LibreOffice
+  (`soffice`).
 
 ---
 
 # Install and launch
 
-## One-time setup
+From the repository root, install project packages:
 
-1. Install Python and [Ollama](https://ollama.com/download).
-2. In a terminal, download the configured model:
+```powershell
+python -m pip install -r Code\requirements.txt
+```
 
-   ```powershell
-   ollama pull qwen3:8b
-   ```
-
-3. From the repository root, install the project dependencies:
-
-   ```powershell
-   python -m pip install -r Code\requirements.txt
-   ```
-
-4. For scanned images or scanned PDFs, install the Tesseract OCR application
-   and make `tesseract` available on `PATH`.
-
-## Start the application
-
-Keep Ollama running, then launch from the repository root:
+Keep Ollama running, then launch DrDeed:
 
 ```powershell
 python Code\run_app.py
 ```
 
-If you use the project's virtual environment, replace `python` with
-`.\.venv\Scripts\python.exe`.
+With the project's virtual environment, use
+`.\.venv\Scripts\python.exe` instead of `python`.
 
 ---
 
-# Choose and prepare a source
+# Choose a source
 
-Select one of the source tabs:
+### Upload a document
 
-### Upload document
-
-Browse or drop one PDF, DOC/DOCX, PNG, JPEG, or TIFF file. Image files show a
-preview. A scanned PDF needs PyMuPDF and Tesseract; a legacy `.doc` file needs
-LibreOffice's `soffice` command.
+Browse or drop one **PDF, DOC/DOCX, PNG, JPEG, or TIFF** file. Image files show
+a preview.
 
 ### Paste text
 
-Paste the legal description directly into the text area. Text is best when
-already available and avoids document OCR.
+Paste the legal description in the **Paste text** tab. This avoids OCR when
+you already have readable text.
 
-### Keep the original nearby
-
-Use the source text to verify every bearing, distance, curve, and point of
-beginning. OCR and language-model output may misread source material.
+Keep the original source available: OCR and language-model output can be wrong.
 
 ---
 
-# Set survey and output options
+# Enter settings
 
-- **Point of beginning — easting/northing:** coordinates for the start point.
-  Defaults are zero. Use the same unit as every call distance.
-- **Minimum precision denominator:** the required closure ratio denominator;
-  for example, `5000` means at least `1:5000`. It must be finite and positive.
-- **DXF output:** choose where the drawing will be saved. The default is
-  `traverse.dxf` in the current working directory.
+- **Point of beginning:** enter easting and northing. Defaults are zero.
+- **Precision denominator:** `5000` requests at least `1:5000`; enter a finite,
+  positive number.
+- **DXF output:** choose a save path; default is `traverse.dxf`.
 
-The application writes easting to DXF X and northing to Y. It does not assign
-DXF drawing units, so confirm the intended units in your CAD software.
+Use one consistent unit for coordinates and distances. DXF X is easting and Y
+is northing; the file does not specify drawing units.
 
 ---
 
 # Process a traverse
 
-1. Select a source and enter the point of beginning, threshold, and output path.
-2. Choose **Process survey**. A progress indicator appears while work runs in
-   the background.
-3. Review the call count, closure, precision ratio, correction count, and
-   per-call table.
-4. Compare the parsed calls and their source excerpts with the original
-   description before using the drawing.
+1. Select the source; enter the point of beginning and precision threshold.
+2. Choose the output path and click **Process survey**.
+3. Review the call count, closure, precision, corrections, and source excerpts.
+4. Compare every parsed call with the original description before using the DXF.
 
-For a complete traverse that misses the threshold, DrDeed asks the parser for
-one source-grounded correction. It does not force the traverse to close. If
-closure still fails, no DXF is written.
+If a complete traverse misses the threshold, DrDeed makes **one** source-grounded
+correction attempt. It never forces closure.
 
 ---
 
-# Understand the results
+# Read the result
 
-| Result | Meaning |
+| Result | What it means |
 |---|---|
-| **Closure: Passed** | The calculated precision ratio meets the requested threshold; a DXF is available. |
-| **Closure: Review** | The ratio misses the threshold; inspect the source and parsed calls. No DXF is written. |
-| **Closure: Not evaluated** | One or more calls were skipped, so a valid closure result is unavailable. |
-| **Skipped call** | Required or consistent values were missing or invalid. The DXF may mark the call for review. |
-| **Corrections** | Number of parser feedback attempts; at most one. A correction is not proof of correctness. |
+| **Passed** | Precision meets the threshold; a DXF is available. |
+| **Review** | Precision is below threshold; no DXF is written. |
+| **Not evaluated** | A call was skipped, so closure cannot be calculated. |
+| **Skipped call** | Missing or invalid details need source review. |
 
-A partial DXF may be produced when calls are skipped. The path after a skipped
-call may be offset because the missing course cannot be positioned. The drawing
-marks skipped calls and warns that later positions may be offset.
+A partial DXF may still be created for skipped calls. Its markers identify
+uncertain courses; positions after a skipped call may be offset.
 
 ---
 
-# Supported calls and troubleshooting
+# Calls and curves
 
-- Bearings use quadrant degrees-minutes-seconds, such as `N12°30'15"E`.
-- The conventional no-model parser supports complete word-quadrant bearings
-  with one stated feet distance per line call. Curves and other or ambiguous
-  descriptions are sent to Qwen3.
-- Complete circular curves require radius, arc length, chord bearing, chord
-  distance, and direction. Incomplete or inconsistent calls are skipped.
-- Distances and coordinates are unit-agnostic: use one consistent unit.
+- Conventional parsing supports complete quadrant DMS bearings with a feet
+  distance, e.g. `N12°30'15"E, 100 feet`.
+- Other text and curve descriptions use local Qwen3 parsing.
+- A complete curve needs **radius, arc length, chord bearing, chord distance,
+  and direction**.
+- Incomplete or inconsistent calls are marked for review, not silently filled.
 
-### If processing fails
+---
 
-- Confirm Ollama is running and `qwen3:8b` is available.
-- For scanned sources, confirm Tesseract is on `PATH`; for scanned PDFs, confirm
-  PyMuPDF is installed.
-- For `.doc`, confirm LibreOffice is installed and `soffice` is available.
-- Check that the selected file, numeric inputs, and output folder are valid.
-- If OCR or parsing is uncertain, paste corrected text and compare every call
-  with the source.
+# Troubleshooting
+
+- **Model unavailable:** start Ollama and check `ollama list` for `qwen3:8b`.
+- **Image OCR fails:** check Tesseract is on `PATH`.
+- **Scanned PDF OCR fails:** install PyMuPDF and Tesseract.
+- **`.doc` extraction fails:** install LibreOffice and ensure `soffice` is on
+  `PATH`.
+- **No DXF:** inspect skipped calls or the closure threshold and source values.
 
 ---
 
 # Privacy and professional review
 
-The default Qwen3 parsing runs through the local Ollama service. If you
-configure `DRDEED_OCR_ENDPOINT`, document bytes are sent to that endpoint for
-OCR; review that service's privacy and data-handling terms before use.
+- Qwen3 parsing uses local Ollama by default.
+- If `DRDEED_OCR_ENDPOINT` is configured, document bytes are sent to that
+  endpoint. Check its privacy terms before processing sensitive files.
+- Verify extracted text, calls, coordinates, units, threshold, and the DXF in
+  appropriate CAD software.
+- DrDeed does not provide legal, engineering, or survey certification.
 
-Always verify extracted text, interpreted calls, coordinates, closure
-threshold, units, and DXF in appropriate CAD software. Do not rely on DrDeed
-for legal, engineering, or survey certification.
-
-**Project code and setup:** [GitHub repository](https://github.com/eurydicel/DrDeed-ASE420_Individual_Project)
+[Project repository](https://github.com/eurydicel/DrDeed-ASE420_Individual_Project)

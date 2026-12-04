@@ -3,177 +3,160 @@ marp: true
 theme: default
 size: 16:9
 paginate: true
+style: |
+  section { font-size: 24px; line-height: 1.25; }
+  section table { font-size: 0.78em; }
+  section pre { font-size: 0.78em; }
 ---
 
 # DrDeed Architecture & Design
 
-## Software design principles evidenced in the implementation
+## Software design principles in the implementation
 
 ASE 420 Individual Project
 
 ---
 
-# Scope and system context
+# System scope
 
 DrDeed is a Python desktop prototype that transforms legal-description text or
-documents into a survey traverse, evaluates closure, and exports DXF.
+documents into traverse geometry and DXF.
 
-**Inputs:** pasted text or PDF, DOC/DOCX, PNG, JPEG, and TIFF documents.
-
-**Outputs:** parsed calls and coordinates, a closure report when the traverse
-is complete, and a DXF when export conditions permit.
-
-**External boundaries:** local Ollama/Qwen3 for parsing, optional Tesseract and
-LibreOffice tools, optional cloud OCR endpoint, and `ezdxf` for CAD output.
-
-This design supports review workflows; it is not a survey-certification
-system.
+- **Input:** pasted text or PDF, Word, and image files.
+- **Output:** parsed calls, coordinates, closure report, and DXF when eligible.
+- **Integrations:** Ollama/Qwen3, OCR tools, optional cloud OCR, and ezdxf.
+- **Boundary:** supports review; does not certify surveys.
 
 ---
 
-# Layered architecture
+# Core layers
 
-| Layer | Responsibility | Representative modules |
-|---|---|---|
-| **Domain** | Survey values, call rules, and result records | `domain/models.py` |
-| **Application** | Use-case orchestration and parser workflow | `application/service.py`, `application/parsing.py` |
-| **Contracts** | Service boundaries expressed as Python `Protocol`s | `contracts/interfaces.py` |
-| **Geometry** | Coordinates and closure calculations | `geometry/calculator.py`, `geometry/validation.py` |
-| **Infrastructure** | OCR, model connection, and DXF implementation | `infrastructure/ocr.py`, `infrastructure/llm/`, `infrastructure/cad/` |
-| **Presentation/composition** | Desktop UI and concrete object wiring | `ui/window.py`, `bootstrap.py`, `run_app.py` |
+- **Domain —** survey values, call rules, and results.
+  `drdeed/domain/models.py`
+- **Application —** use-case orchestration and parsing workflow.
+  `drdeed/application/`
+- **Contracts —** service boundaries defined as Python `Protocol`s.
+  `drdeed/contracts/interfaces.py`
 
-The application coordinates the workflow; infrastructure implements
-replaceable boundaries; the bootstrap is the composition root.
+The application depends on domain types and contracts, not concrete external
+tools.
 
 ---
 
-# Dependency direction and workflow
+# Supporting layers
+
+- **Geometry —** coordinate calculation and closure validation.
+  `drdeed/geometry/`
+- **Infrastructure —** document/OCR, Ollama, and DXF implementations.
+  `drdeed/infrastructure/`
+- **Presentation —** desktop interface. `drdeed/ui/`
+- **Composition root —** creates and injects concrete services.
+  `drdeed/bootstrap.py`
+
+---
+
+# Dependency direction
 
 ```text
-Desktop UI ──> Application service ──> Contracts <── Infrastructure adapters
-                       │
-                       ├──> Domain models
-                       └──> Geometry services
+Desktop UI ──> Application ──> Contracts <── Infrastructure adapters
+                    │
+                    ├──> Domain
+                    └──> Geometry
 
-Bootstrap ──creates and injects concrete implementations──> Application
+Bootstrap ── creates and injects concrete services ──> Application
 ```
 
-For documents, the application ingests and extracts text before processing it.
-The core text workflow parses calls, calculates coordinates, checks closure,
-and optionally requests one source-grounded parsing correction. A complete
-acceptable result is exported; a partial result with skipped calls may be
-exported with review markers.
+Contracts keep external implementations replaceable at the application
+boundary.
 
 ---
 
-# SOLID principles
+# SOLID: SRP, OCP, and LSP
 
-| Principle | Evidence in DrDeed |
-|---|---|
-| **Single Responsibility (SRP)** | OCR extraction, quality evaluation, retry policy, geometry, CAD drawing, annotation, and file creation are separate collaborators. The application service owns the end-to-end use case. |
-| **Open/Closed (OCP)** | OCR extractors implement a shared contract and are registered in `TextExtractorRegistry`; the OCR workflow can select among supported adapters. |
-| **Liskov Substitution (LSP)** | Services consume protocol-typed collaborators, allowing conforming implementations to stand in for one another. Correct behavioral substitutability remains a contract responsibility. |
-| **Interface Segregation (ISP)** | Focused protocols separate ingestion, extraction, preprocessing, quality, retries, parsing, geometry, and CAD concerns. |
-| **Dependency Inversion (DIP)** | Application and delegation services receive abstractions; `bootstrap.py` wires concrete Ollama, OCR, geometry, and CAD implementations. |
+- **Single Responsibility:** OCR quality, retries, geometry, CAD drawing,
+  annotations, and file creation have separate collaborators.
+- **Open/Closed:** OCR extractors share a contract and are selected through a
+  registry; new adapters can extend the set.
+- **Liskov Substitution:** protocol-based collaborators are designed to be
+  replaceable by conforming implementations.
 
-These are evidenced design choices, not a claim that every class is perfectly
-isolated or that protocols enforce behavior at runtime.
+Protocols do not enforce behavioral compatibility at runtime.
 
 ---
 
-# Additional patterns and principles
+# SOLID: ISP and DIP
 
-- **Separation of concerns / layered design:** domain, use-case, geometry,
-  infrastructure, and UI responsibilities are distinct.
-- **Dependency injection and composition root:** constructor-injected
-  collaborators are assembled in `create_application_service`.
-- **Strategy and registry:** OCR adapters share `ITextExtractor`; a registry
-  finds those supporting a document, while a retry policy selects attempts.
-- **Adapter:** Tesseract, optional cloud OCR, and Ollama expose external tools
-  through application-facing contracts.
-- **Delegation and composition:** CAD export delegates drawing, layer setup,
-  and annotation; the closure validator reuses the calculator.
-- **Value objects and explicit validation:** frozen dataclasses represent many
-  domain values; constructors reject invalid bearings, distances, points, and
-  configurations.
-- **Fail visibly / preserve uncertainty:** invalid or missing calls carry skip
-  reasons; skipped calls prevent a misleading closure result.
+- **Interface Segregation:** focused protocols separate ingestion, extraction,
+  preprocessing, quality, retries, parsing, geometry, and CAD concerns.
+- **Dependency Inversion:** application services receive abstractions rather
+  than constructing external tools.
+- `bootstrap.py` wires the Ollama, OCR, geometry, and CAD implementations.
+
+These principles describe evidenced design choices, not a claim that every
+class is perfectly isolated.
 
 ---
 
-# Key component responsibilities
+# Patterns in use
 
-**`SurveyProcessingApplicationService`** accepts text or documents and
-coordinates parse → calculate → validate → feedback retry → export.
-
-**Parsing services** prefer a conventional parser for supported complete
-word-quadrant line calls; otherwise, the Qwen3 parser requests structured data.
-Parsing recovery is a separate collaborator.
-
-**OCR services** preprocess images, find compatible extractors, evaluate
-quality, and apply a bounded retry policy.
-
-**Geometry services** calculate line and curve endpoints and compute
-perimeter, closure error, and precision ratio.
-
-**CAD services** separate DXF file creation from drawing, layer naming, and
-annotations. Curves are represented as bulged polyline segments.
+- **Dependency injection / composition root:** collaborators are provided to
+  constructors and assembled in `create_application_service`.
+- **Strategy and registry:** OCR adapters share `ITextExtractor`; a retry
+  policy chooses among supported extractors.
+- **Adapter:** Tesseract, cloud OCR, and Ollama are wrapped behind contracts.
+- **Delegation / composition:** CAD export delegates drawing, layers, and
+  annotation; closure validation reuses the calculator.
 
 ---
 
-# Data rules and safe failure behavior
+# Domain and validation practices
 
-- Bearings retain quadrant degrees/minutes/seconds; distances and coordinates
-  use one caller-selected, consistent unit.
+- Many domain values are frozen dataclasses, such as `Bearing`, `Distance`,
+  and `Point2D`.
+- Constructors validate finite coordinates, positive distances, and valid
+  quadrant bearings.
 - Curves require radius, arc length, chord bearing, chord distance, and
-  direction. Invalid sweep or inconsistent chord geometry makes a call
-  skipped.
-- Closure uses total line distance / curve arc length divided by closure error.
-  A zero error yields an infinite precision ratio.
-- Closure is undefined when any call is skipped. The result uses an absent
-  closure report, rather than inventing a passing value.
-- A complete traverse that still misses the requested threshold after one
-  correction attempt does not produce a DXF.
-- A partial DXF marks skipped calls; geometry after a missing course can be
-  offset.
+  direction; inconsistent calls have a skip reason.
+- Missing data stays explicit. Skipped calls prevent a false closure result.
 
 ---
 
-# Testability and verification
+# Use-case workflow
 
-Collaborators injected behind protocols can be substituted with deterministic
-test doubles. Tests are organized around:
+1. Ingest a document and extract its text, or accept pasted text.
+2. Parse calls; conventional complete line calls avoid a model request.
+3. Calculate coordinates and validate closure when all calls are complete.
+4. If closure misses the threshold, request at most one source-grounded retry.
+5. Export a passing traverse, or a marked partial DXF when calls were skipped.
 
-- **Unit:** domain models and validation rules.
-- **Integration:** parser, geometry, closure, and DXF components together.
-- **Regression:** known edge cases and failure modes.
-- **Acceptance:** end-user closed-traverse-to-DXF workflows.
-- **OCR and parsing workflows:** extraction, retry, and structured parsing
-  behavior.
+A complete traverse that still misses closure is not exported.
 
-Run the suite from the repository root:
+---
+
+# Testability
+
+Injected service contracts allow deterministic substitutes in tests.
+
+- **Unit:** domain validation and geometry.
+- **Integration:** parsing, closure, and DXF together.
+- **Regression:** known edge cases and failures.
+- **Acceptance:** end-to-end closed-traverse export.
+- **OCR/parsing workflows:** extraction, retries, and structured parsing.
 
 ```powershell
 $env:PYTHONPATH = "Code"
 python -m unittest discover -s Code\tests -v
 ```
 
-The suite does not require a live Ollama server; parsing fixtures are used for
-deterministic coverage.
-
 ---
 
 # Tradeoffs and limits
 
-- Protocols provide a lightweight structural boundary; they do not enforce
-  semantic behavior at runtime.
-- The application service intentionally coordinates multiple steps. Keep
-  format-specific and external-system behavior in their adapters.
-- The OCR retry policy is bounded; its candidate list is configured at
-  startup, so adding an adapter also requires registration in `bootstrap.py`.
-- LLM and OCR interpretations can be wrong even when structured output passes
-  validation. Source-grounded correction is limited to one attempt.
-- DXF units are unspecified, and the precision threshold is user-provided;
-  professional users must establish appropriate settings and review outputs.
+- Python protocols are structural contracts, not runtime semantic checks.
+- Adding OCR support also requires registering the adapter in the composition
+  root.
+- OCR and LLM output can be wrong; one correction attempt is not proof.
+- DXF units are unspecified, and the user supplies the closure threshold.
+- Professional review remains necessary before relying on any drawing.
 
-**Code map and setup:** [Code/README.md](../Code/README.md)
+[Code map and setup](../Code/README.md)
