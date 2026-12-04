@@ -17,3 +17,10 @@ marked for review. See [Code/README.md](./Code/README.md) for setup,
 architecture, and limitations.
 
 https://nku.instructure.com/courses/91834/pages/individual-project-page-of-eurydice-lunnemann
+
+## Project deliverables
+
+- [User Manual (Marp source)](./Documents/User-Manual.md) · [PDF](./Documents/User-Manual.pdf)
+- [Architecture & Design (Marp source)](./Architecture/Architecture-Design.md) · [PDF](./Architecture/Architecture-Design.pdf)
+- [GitHub Pages website source](./Website) · [Published website](https://eurydicel.github.io/DrDeed-ASE420_Individual_Project/)
+- [Application code](./Code) · [Tests](./Code/tests)
