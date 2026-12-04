@@ -18,6 +18,35 @@ architecture, and limitations.
 
 https://nku.instructure.com/courses/91834/pages/individual-project-page-of-eurydice-lunnemann
 
+## Basic setup
+
+### Prerequisites
+
+- Python
+- [Ollama](https://ollama.com/download) with the `qwen3:8b` model
+- For scanned image/PDF OCR, Tesseract on `PATH`; scanned PDFs also need
+  PyMuPDF. Legacy `.doc` files require LibreOffice (`soffice`).
+
+### Install and run (PowerShell)
+
+From the repository root:
+
+```powershell
+python -m pip install -r Code\requirements.txt
+ollama pull qwen3:8b
+python Code\run_app.py
+```
+
+Make sure Ollama is running before processing a survey. The application accepts
+pasted legal text or PDF, DOC/DOCX, PNG, JPEG, and TIFF files.
+
+### Run tests
+
+```powershell
+$env:PYTHONPATH = "Code"
+python -m unittest discover -s Code\tests -v
+```
+
 ## Project deliverables
 
 - [User Manual (Marp source)](./Documents/User-Manual.md) · [PDF](./Documents/User-Manual.pdf)
